@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS projects (
   description TEXT DEFAULT '',
   internal_only INTEGER DEFAULT 0,
   featured_image_id INTEGER DEFAULT NULL,
+  country TEXT DEFAULT '',
   created_at TEXT DEFAULT (datetime('now'))
 );
 
