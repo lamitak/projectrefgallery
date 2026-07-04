@@ -1430,27 +1430,41 @@ const LOGO_POSITIONS = [
   { v: "br", label: "Bottom Right" },
 ];
 
-/* ─── Pointer artwork (brand style, from IG_pointer artwork.ai) ───
-   Hollow triangle at the anchor, 45° leader line, vertical stub,
-   two lines of text beside the stub. All metrics in export-canvas px. */
-const POINTER_FONT_SIZE = 20; // brand spec: 20pt labels
-const POINTER_METRICS = { stroke: 2, tri: 26, triHalf: 10, leader: 80, textGap: 12, lineGap: 8 };
+/* ─── Pointer artwork (brand style, traced from IG_pointer artwork.ai) ───
+   Exact geometry from the .ai vector paths: a hollow left-pointing triangle at
+   the tip, a short diagonal leader up to an elbow, then a vertical line up the
+   left edge of the label; product name on the upper line, SKU on the lower.
+   The .ai uses a 30-unit font on a 500pt board; every measurement below is that
+   path data divided by 30, so it scales exactly with POINTER_FONT_SIZE. Anchor
+   (0,0) = the triangle tip. Canvas width is always 1080, so px == canvas px. */
+const POINTER_FONT_SIZE = 20; // label font size in export-canvas px (the "20pt" spec)
+
+const PT_GEO = {
+  triV2: { x: 0.87667, y: 0.50643 },   // 26.30, -15.193 in .ai (y flipped to canvas)
+  triV3: { x: 0.87653, y: -0.50450 },  // 26.296, 15.135
+  elbow: { x: 2.14309, y: -1.24658 },  // diagonal top / vertical bottom
+  vtop:  { x: 2.14309, y: -3.39542 },  // top of the vertical leader
+  textX: 2.47643,                       // left edge of both text lines
+  nameBaseline: -2.68071,               // product name (upper line) baseline
+  skuBaseline:  -1.52771,               // SKU code (lower line) baseline
+  letterSpacing: 0.05,                  // .ai Tc
+  strokeEm: 0.03333,                    // .ai default 1.0-unit stroke / 30
+};
 
 // Geometry relative to the anchor (triangle tip) at (0,0), in export-canvas px
 const computePointerLayout = (p) => {
   const F = POINTER_FONT_SIZE;
-  const { tri, triHalf, leader, textGap, lineGap } = POINTER_METRICS;
-  const stub = F * 2 + lineGap; // vertical stub spans the two text lines
-  const dir = p.side === "left" ? -1 : 1; // 1 = leader up-right, text on the right (artwork); -1 = mirrored
-  const base = { x: dir * tri, y: 0 };
-  const elbow = { x: base.x + dir * leader, y: -leader };
-  const stubTop = { x: elbow.x, y: elbow.y - stub };
+  const dir = p.side === "left" ? -1 : 1; // 1 = text up-right (as the artwork); -1 = mirrored
+  const g = PT_GEO;
+  const P = (pt) => ({ x: dir * pt.x * F, y: pt.y * F });
   return {
-    dir,
-    triangle: [{ x: 0, y: 0 }, { x: base.x, y: -triHalf }, { x: base.x, y: triHalf }],
-    polyline: [base, elbow, stubTop],
-    namePos: { x: elbow.x + dir * textGap, y: stubTop.y },
-    skuPos: { x: elbow.x + dir * textGap, y: stubTop.y + F + lineGap },
+    dir, F,
+    triangle: [{ x: 0, y: 0 }, P(g.triV2), P(g.triV3)],
+    polyline: [{ x: 0, y: 0 }, P(g.elbow), P(g.vtop)],
+    namePos: { x: dir * g.textX * F, y: g.nameBaseline * F },
+    skuPos: { x: dir * g.textX * F, y: g.skuBaseline * F },
+    stroke: Math.max(1, g.strokeEm * F),
+    letterSpacing: g.letterSpacing * F,
   };
 };
 
@@ -1459,25 +1473,31 @@ const drawPointer = (ctx, p, dim) => {
   const color = p.color || "#ffffff";
   ctx.save();
   ctx.translate(p.x * dim.w, p.y * dim.h);
-  ctx.shadowColor = color === "#1a1a1a" ? "rgba(255,255,255,0.35)" : "rgba(0,0,0,0.4)";
-  ctx.shadowBlur = 6;
+  ctx.shadowColor = color === "#1a1a1a" ? "rgba(255,255,255,0.35)" : "rgba(0,0,0,0.45)";
+  ctx.shadowBlur = 5;
   ctx.strokeStyle = color;
-  ctx.lineWidth = POINTER_METRICS.stroke;
+  ctx.lineWidth = L.stroke;
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
+  // hollow triangle (points toward the product)
   ctx.beginPath();
   L.triangle.forEach((pt, i) => (i === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)));
   ctx.closePath();
   ctx.stroke();
+  // leader: diagonal then vertical
   ctx.beginPath();
   L.polyline.forEach((pt, i) => (i === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)));
   ctx.stroke();
+  // labels
   ctx.fillStyle = color;
-  ctx.font = "400 " + POINTER_FONT_SIZE + "px 'DM Sans', sans-serif";
+  ctx.font = "400 " + L.F + "px 'DM Sans', sans-serif";
   ctx.textAlign = L.dir === 1 ? "left" : "right";
-  ctx.textBaseline = "top";
+  ctx.textBaseline = "alphabetic";
+  const hadLS = "letterSpacing" in ctx;
+  if (hadLS) ctx.letterSpacing = L.letterSpacing + "px";
   ctx.fillText(p.name, L.namePos.x, L.namePos.y);
   ctx.fillText(p.sku, L.skuPos.x, L.skuPos.y);
+  if (hadLS) ctx.letterSpacing = "0px";
   ctx.restore();
 };
 
@@ -1989,17 +2009,19 @@ const StudioEditor = ({ draft, projects, skus, brandLogo, onSave, onExit }) => {
               const L = computePointerLayout(p);
               const k = stageWidth / dim.w;
               const color = p.color || "#ffffff";
-              const textW = Math.max(p.name.length, p.sku.length) * POINTER_FONT_SIZE * 0.58 + 8;
-              const hit = { x: L.dir === 1 ? L.namePos.x - 4 : L.namePos.x - textW + 4, y: L.namePos.y - 4, w: textW, h: POINTER_FONT_SIZE * 2 + POINTER_METRICS.lineGap + 8 };
+              const textW = Math.max(p.name.length, p.sku.length) * L.F * 0.6 + 8;
+              const hitTop = L.namePos.y - L.F * 0.78;
+              const hitH = (L.skuPos.y + L.F * 0.28) - hitTop;
+              const hit = { x: L.dir === 1 ? L.namePos.x - 4 : L.namePos.x - textW + 4, y: hitTop, w: textW, h: hitH };
               return (
                 <div key={p.id} onMouseDown={(e) => onMouseDownElement(e, "pointer", p.id)}
                   style={{ position: "absolute", left: p.x * stageWidth, top: p.y * stageHeight, width: 0, height: 0, cursor: "move" }}>
                   <svg width="1" height="1" style={{ position: "absolute", left: 0, top: 0, overflow: "visible", filter: color === "#1a1a1a" ? "drop-shadow(0 1px 2px rgba(255,255,255,0.4))" : "drop-shadow(0 1px 2px rgba(0,0,0,0.45))" }}>
-                    <g transform={"scale(" + k + ")"} stroke={color} strokeWidth={POINTER_METRICS.stroke} fill="none" strokeLinejoin="round" strokeLinecap="round">
+                    <g transform={"scale(" + k + ")"} stroke={color} strokeWidth={L.stroke} fill="none" strokeLinejoin="round" strokeLinecap="round">
                       <polygon points={L.triangle.map(pt => pt.x + "," + pt.y).join(" ")} />
                       <polyline points={L.polyline.map(pt => pt.x + "," + pt.y).join(" ")} />
-                      <text x={L.namePos.x} y={L.namePos.y} fill={color} stroke="none" fontFamily="'DM Sans', sans-serif" fontSize={POINTER_FONT_SIZE} fontWeight="400" dominantBaseline="text-before-edge" textAnchor={L.dir === 1 ? "start" : "end"}>{p.name}</text>
-                      <text x={L.skuPos.x} y={L.skuPos.y} fill={color} stroke="none" fontFamily="'DM Sans', sans-serif" fontSize={POINTER_FONT_SIZE} fontWeight="400" dominantBaseline="text-before-edge" textAnchor={L.dir === 1 ? "start" : "end"}>{p.sku}</text>
+                      <text x={L.namePos.x} y={L.namePos.y} fill={color} stroke="none" fontFamily="'DM Sans', sans-serif" fontSize={L.F} fontWeight="400" letterSpacing={L.letterSpacing} dominantBaseline="alphabetic" textAnchor={L.dir === 1 ? "start" : "end"}>{p.name}</text>
+                      <text x={L.skuPos.x} y={L.skuPos.y} fill={color} stroke="none" fontFamily="'DM Sans', sans-serif" fontSize={L.F} fontWeight="400" letterSpacing={L.letterSpacing} dominantBaseline="alphabetic" textAnchor={L.dir === 1 ? "start" : "end"}>{p.sku}</text>
                       <rect x={hit.x} y={hit.y} width={hit.w} height={hit.h} fill="rgba(0,0,0,0)" stroke="none" style={{ pointerEvents: "all" }} />
                       <circle cx="0" cy="0" r="18" fill="rgba(0,0,0,0)" stroke="none" style={{ pointerEvents: "all" }} />
                       {isSel && <rect x={hit.x} y={hit.y} width={hit.w} height={hit.h} stroke="var(--accent)" strokeDasharray="6 4" strokeWidth="3" fill="none" />}
